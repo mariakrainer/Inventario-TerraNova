@@ -165,7 +165,9 @@ function validRemotePayload(raw){
       min:Math.max(0,parseInt(x.min??x.minimo)||0)
     })),
     categorias:Array.isArray(data.categorias)?data.categorias.filter(x=>typeof x==="string"):[],
-    ubicaciones:Array.isArray(data.ubicaciones)?data.ubicaciones.filter(x=>typeof x==="string"):[]
+    // El Apps Script actual no tiene una hoja "Ubicaciones": se reconstruyen
+    // las opciones compartidas a partir de las ubicaciones usadas en los ítems.
+    ubicaciones:[...new Set(arr.map(x=>String(x?.location||x?.ubicacion||"").trim()).filter(Boolean))]
   };
 }
 async function loadRemote(showStatus=true){
@@ -177,7 +179,7 @@ async function loadRemote(showStatus=true){
     const response=await fetch(url,{method:"GET",cache:"no-store",redirect:"follow"});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const raw=await response.json();
-    if(raw && raw.ok===false)throw new Error(raw.error||"El servidor rechazó la consulta");
+    if(raw && raw.success===false)throw new Error(raw.error||"El servidor rechazó la consulta");
     const payload=validRemotePayload(raw);
     if(!payload)throw new Error("La respuesta no contiene una lista de componentes válida");
     items=payload.items;customCats=payload.categorias;customLocs=payload.ubicaciones;
@@ -195,11 +197,16 @@ async function pushRemote(){
   if(!remoteReady||remoteBusy){savePending=true;return;}
   remoteBusy=true;savePending=false;
   try{
-    const body={action:"save",items,categorias:customCats,ubicaciones:customLocs};
+    // Contrato exacto de doPost(e) en el Apps Script del usuario.
+    const body={action:"saveAll",items,categorias:customCats};
     const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(body),redirect:"follow"});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const text=await response.text();
-    if(text){try{const result=JSON.parse(text);if(result&&result.ok===false)throw new Error(result.error||"El servidor rechazó el guardado");}catch(e){if(e instanceof SyntaxError){/* Apps Script puede responder texto plano. */}else throw e;}}
+    if(!text)throw new Error("El servidor devolvió una respuesta vacía.");
+    let result;
+    try{result=JSON.parse(text);}catch(e){throw new Error("La respuesta de Google Sheets no es un JSON válido.");}
+    if(result && result.success===false)throw new Error(result.error||"El servidor rechazó el guardado");
+    if(!result || result.success!==true)throw new Error("Google Sheets no confirmó el guardado.");
     setStatus("Cambios guardados en el inventario compartido · sincronización activa","ok");
   }catch(err){
     savePending=true;
