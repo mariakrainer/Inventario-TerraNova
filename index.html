@@ -66,6 +66,7 @@ tr:last-child td{border-bottom:0}
 <h2>Cargar producto</h2>
 <form id="addForm" autocomplete="off">
 <input class="grow" id="nName" list="names" placeholder="Nombre (ej. Resistencia 10k)" required>
+<input class="grow" id="nLocation" placeholder="Ubicación (ej. Cajón 2, estante A)">
 <select id="nCat" title="Categoría"></select>
 <input id="nCatNew" placeholder="Nueva categoría" style="width:150px" hidden>
 <button type="button" id="nCatMk" hidden>Crear</button>
@@ -100,7 +101,7 @@ tr:last-child td{border-bottom:0}
 </div>
 
 <div class="wrap"><table>
-<thead><tr><th>Componente</th><th>Categoría</th><th>Stock</th><th>Mín.</th><th></th></tr></thead>
+<thead><tr><th>Componente</th><th>Categoría</th><th>Ubicación</th><th>Stock</th><th>Mín.</th><th></th></tr></thead>
 <tbody id="rows"></tbody>
 </table></div>
 <p id="note"></p>
@@ -167,15 +168,16 @@ function render(){
   $("sUni").textContent=items.reduce((a,i)=>a+i.qty,0).toLocaleString("es-AR");
   $("sBajo").textContent=items.filter(i=>i.qty>0&&i.qty<=i.min).length;
   $("sCero").textContent=items.filter(i=>i.qty===0).length;
-  const list=items.filter(i=>(!q||(i.name+" "+i.cat).toLowerCase().includes(q))&&(!fc||i.cat===fc)&&(!fl||i.qty<=i.min))
+  const list=items.filter(i=>(!q||(i.name+" "+i.cat+" "+(i.location||"")).toLowerCase().includes(q))&&(!fc||i.cat===fc)&&(!fl||i.qty<=i.min))
     .sort((a,b)=>(a.cat||"").localeCompare(b.cat||"")||a.name.localeCompare(b.name));
   $("rows").innerHTML=list.length?list.map(i=>{
     const tag=i.qty===0?'<span class="tag zero">Agotado</span>':i.qty<=i.min?'<span class="tag low">Stock bajo</span>':"";
     return `<tr data-id="${esc(i.id)}"><td>${esc(i.name)} ${tag}</td><td><span class="tag">${esc(i.cat||"—")}</span></td>
+    <td><input class="grow" style="min-width:120px;width:100%" type="text" value="${esc(i.location||"")}" placeholder="Sin ubicación" data-a="location"></td>
     <td class="q">${i.qty.toLocaleString("es-AR")}</td>
     <td><input class="min" type="number" min="0" value="${i.min}" data-a="min"></td>
         <td><button data-a="del" class="out">${pendingDel===i.id?"¿Seguro?":"Borrar"}</button></td></tr>`}).join("")
-    :`<tr><td colspan="5" class="empty">${items.length?"Sin resultados.":"Todavía no hay componentes. Agregá uno arriba o cargá la lista de tus carritos."}</td></tr>`;
+    :`<tr><td colspan="6" class="empty">${items.length?"Sin resultados.":"Todavía no hay componentes. Agregá uno arriba o cargá la lista de tus carritos."}</td></tr>`;
 }
 
 $("rows").addEventListener("click",e=>{
@@ -188,9 +190,12 @@ $("rows").addEventListener("click",e=>{
   if(a==="del"){if(pendingDel===it.id){pendingDel=null;remove(it.id)}else{pendingDel=it.id;render()}}
 });
 $("rows").addEventListener("change",e=>{
-  if(e.target.dataset.a!=="min")return;
+  const action=e.target.dataset.a;
+  if(action!=="min"&&action!=="location")return;
   const it=items.find(x=>x.id===e.target.closest("tr").dataset.id);
-  if(it)save({...it,min:Math.max(0,parseInt(e.target.value)||0)});
+  if(!it)return;
+  if(action==="min")save({...it,min:Math.max(0,parseInt(e.target.value)||0)});
+  if(action==="location")save({...it,location:e.target.value.trim()});
 });
 const norm=t=>String(t).trim().toLowerCase().replace(/\s+/g," ");
 const find=n=>items.find(i=>norm(i.name)===norm(n));
@@ -213,18 +218,19 @@ $("nName").addEventListener("input",info);$("uName").addEventListener("input",in
 $("addForm").addEventListener("submit",e=>{
   e.preventDefault();
   const name=$("nName").value.trim().replace(/\s+/g," ");let cat=$("nCat").value;
+  const location=$("nLocation").value.trim();
   const qty=Math.max(0,parseInt($("nQty").value)||0),minV=$("nMin").value.trim()===""?null:Math.max(0,parseInt($("nMin").value)||0);
   if(cat==="__new"){cat=mkCat();if(!cat){$("addMsg").textContent="Escribí el nombre de la nueva categoría.";return}}
   const it=find(name);
   if(it){
-    save({...it,qty:it.qty+qty,cat,min:minV===null?it.min:minV});
+    save({...it,qty:it.qty+qty,cat,location:location||it.location||"",min:minV===null?it.min:minV});
     $("addMsg").textContent=`«${it.name}» ya existía: stock ${it.qty} → ${it.qty+qty}.`;
   }else{
-    save({id:uid(),name,cat,qty,min:minV===null?0:minV});
+    save({id:uid(),name,cat,location,qty,min:minV===null?0:minV});
     $("addMsg").textContent=`«${name}» cargado con ${qty} unidades.`;
   }
   if($("nCat").value==="__new")$("nCat").value=cat;
-  $("nCatNew").value="";catUI();$("nName").value="";$("nQty").value=1;$("nMin").value="";$("nName").focus();
+  $("nCatNew").value="";catUI();$("nName").value="";$("nLocation").value="";$("nQty").value=1;$("nMin").value="";$("nName").focus();
 });
 $("useForm").addEventListener("submit",e=>{
   e.preventDefault();
@@ -253,7 +259,7 @@ $("fileImp").addEventListener("change",async e=>{
     const raw=JSON.parse(await f.text()),arr=Array.isArray(raw)?raw:raw.items;
     if(!Array.isArray(arr))throw 0;
     if(Array.isArray(raw.categorias))customCats=raw.categorias.filter(c=>typeof c==="string");
-    items=arr.filter(x=>x&&typeof x.name==="string").map(x=>({id:String(x.id||uid()),name:x.name,cat:String(x.cat||""),qty:Math.max(0,parseInt(x.qty)||0),min:Math.max(0,parseInt(x.min)||0)}));
+    items=arr.filter(x=>x&&typeof x.name==="string").map(x=>({id:String(x.id||uid()),name:x.name,cat:String(x.cat||""),location:String(x.location||""),qty:Math.max(0,parseInt(x.qty)||0),min:Math.max(0,parseInt(x.min)||0)}));
     persistLocal();render();$("note").textContent=`Importados ${items.length} ítems.`;
   }catch(err){$("note").textContent="El archivo no es un respaldo válido."}
   e.target.value="";
