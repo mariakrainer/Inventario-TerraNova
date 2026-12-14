@@ -46,7 +46,8 @@ tr:last-child td{border-bottom:0}
 .two .card{margin:0}
 .msg{font-size:12px;color:var(--mut);margin:8px 0 0;min-height:16px}
 [hidden]{display:none!important}
-#nCat{min-width:150px}
+#nCat,#nLoc{min-width:150px}
+td select,td .locNew{width:100%;min-width:150px;padding:6px}
 </style>
 </head>
 <body>
@@ -66,11 +67,14 @@ tr:last-child td{border-bottom:0}
 <h2>Cargar producto</h2>
 <form id="addForm" autocomplete="off">
 <input class="grow" id="nName" list="names" placeholder="Nombre (ej. Resistencia 10k)" required>
-<input class="grow" id="nLocation" placeholder="Ubicación (ej. Cajón 2, estante A)">
 <select id="nCat" title="Categoría"></select>
 <input id="nCatNew" placeholder="Nueva categoría" style="width:150px" hidden>
 <button type="button" id="nCatMk" hidden>Crear</button>
 <button type="button" id="nCatDel" class="out" hidden title="Quitar categoría sin ítems">Quitar</button>
+<select id="nLoc" title="Ubicación"></select>
+<input id="nLocNew" placeholder="Nuevo lugar (ej. Cajón 2)" hidden>
+<button type="button" id="nLocMk" hidden>Crear</button>
+<button type="button" id="nLocDel" class="out" hidden title="Quitar ubicación sin ítems">Quitar</button>
 <input id="nQty" type="number" min="0" value="1" title="Cantidad a cargar">
 <input id="nMin" type="number" min="0" placeholder="Mín." title="Stock mínimo (opcional)">
 <button class="pri" type="submit">Cargar</button>
@@ -110,9 +114,9 @@ tr:last-child td{border-bottom:0}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let items=[],customCats=[],pendingDel=null;
+let items=[],customCats=[],customLocs=[],pendingDel=null;
 const FIXED=["Consumible","Herramientas"],LSC="inv-categorias-v1";
-const LS="inv-componentes-v1";
+const LS="inv-componentes-v1",LSL="inv-ubicaciones-v1";
 
 const SEED=[
 ["ESP32 38 pines (Candy Ho)","Microcontroladores",1],["NodeMCU ESP32 (Mercado Libre)","Microcontroladores",1],
@@ -128,8 +132,8 @@ const SEED=[
 
 const uid=()=>"i"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
-function persistLocal(){try{localStorage.setItem(LS,JSON.stringify(items));localStorage.setItem(LSC,JSON.stringify(customCats))}catch(e){}}
-function loadLocal(){try{items=JSON.parse(localStorage.getItem(LS)||"[]")}catch(e){items=[]}try{customCats=JSON.parse(localStorage.getItem(LSC)||"[]")}catch(e){customCats=[]}}
+function persistLocal(){try{localStorage.setItem(LS,JSON.stringify(items));localStorage.setItem(LSC,JSON.stringify(customCats));localStorage.setItem(LSL,JSON.stringify(customLocs))}catch(e){}}
+function loadLocal(){try{items=JSON.parse(localStorage.getItem(LS)||"[]")}catch(e){items=[]}try{customCats=JSON.parse(localStorage.getItem(LSC)||"[]")}catch(e){customCats=[]}try{customLocs=JSON.parse(localStorage.getItem(LSL)||"[]")}catch(e){customLocs=[]}}
 
 function save(it){const i=items.findIndex(x=>x.id===it.id);if(i<0)items.push(it);else items[i]=it;persistLocal();render()}
 function remove(id){items=items.filter(x=>x.id!==id);persistLocal();render()}
@@ -157,11 +161,37 @@ function mkCat(){
   if(ex)return ex;
   customCats.push(n);persistLocal();return n;
 }
+function allLocs(){
+  const seen=new Set(),out=[];
+  [...customLocs,...items.map(i=>i.location)].filter(Boolean).sort((a,b)=>a.localeCompare(b,"es",{numeric:true})).forEach(l=>{const k=l.toLowerCase();if(!seen.has(k)){seen.add(k);out.push(l)}});
+  return out;
+}
+function locOptions(cur){
+  return '<option value="">Sin ubicación</option>'+allLocs().map(l=>`<option value="${esc(l)}" ${l.toLowerCase()===(cur||"").toLowerCase()?"selected":""}>${esc(l)}</option>`).join("")+'<option value="__new">+ Nueva ubicación…</option>';
+}
+function locUI(){
+  const v=$("nLoc").value,isNew=v==="__new";
+  $("nLocNew").hidden=!isNew;$("nLocMk").hidden=!isNew;
+  $("nLocDel").hidden=!(!isNew&&customLocs.includes(v)&&!items.some(i=>i.location===v));
+}
+function fillLoc(){
+  const sel=$("nLoc"),cur=sel.value;
+  sel.innerHTML=locOptions(cur);
+  if(cur==="__new")sel.value=cur;
+  locUI();
+}
+function mkLoc(name){
+  const n=name.trim().replace(/\s+/g," ");
+  if(!n||n==="__new")return null;
+  const ex=allLocs().find(l=>l.toLowerCase()===n.toLowerCase());
+  if(ex)return ex;
+  customLocs.push(n);persistLocal();return n;
+}
 function render(){
   const q=$("q").value.trim().toLowerCase(),fc=$("fCat").value,fl=$("fLow").checked;
   const cats=allCats();
   $("names").innerHTML=[...new Set(items.map(i=>i.name))].sort().map(n=>`<option value="${esc(n)}">`).join("");
-  fillCat();
+  fillCat();fillLoc();
   const cur=$("fCat").value;
   $("fCat").innerHTML='<option value="">Todas las categorías</option>'+cats.map(c=>`<option ${c===cur?"selected":""} value="${esc(c)}">${esc(c)}</option>`).join("");
   $("sTipos").textContent=items.length;
@@ -173,7 +203,7 @@ function render(){
   $("rows").innerHTML=list.length?list.map(i=>{
     const tag=i.qty===0?'<span class="tag zero">Agotado</span>':i.qty<=i.min?'<span class="tag low">Stock bajo</span>':"";
     return `<tr data-id="${esc(i.id)}"><td>${esc(i.name)} ${tag}</td><td><span class="tag">${esc(i.cat||"—")}</span></td>
-    <td><input class="grow" style="min-width:120px;width:100%" type="text" value="${esc(i.location||"")}" placeholder="Sin ubicación" data-a="location"></td>
+    <td><select data-a="location" aria-label="Ubicación">${locOptions(i.location)}</select></td>
     <td class="q">${i.qty.toLocaleString("es-AR")}</td>
     <td><input class="min" type="number" min="0" value="${i.min}" data-a="min"></td>
         <td><button data-a="del" class="out">${pendingDel===i.id?"¿Seguro?":"Borrar"}</button></td></tr>`}).join("")
@@ -195,7 +225,15 @@ $("rows").addEventListener("change",e=>{
   const it=items.find(x=>x.id===e.target.closest("tr").dataset.id);
   if(!it)return;
   if(action==="min")save({...it,min:Math.max(0,parseInt(e.target.value)||0)});
-  if(action==="location")save({...it,location:e.target.value.trim()});
+  if(action==="location"){
+    if(e.target.value!=="__new"){save({...it,location:e.target.value});return}
+    const inp=document.createElement("input");inp.className="locNew";inp.placeholder="Nuevo lugar y Enter";
+    e.target.replaceWith(inp);inp.focus();
+    let done=false;
+    const end=ok=>{if(done)return;done=true;const l=ok?mkLoc(inp.value):null;if(l)save({...it,location:l});else render()};
+    inp.addEventListener("keydown",k=>{if(k.key==="Enter")end(true);if(k.key==="Escape")end(false)});
+    inp.addEventListener("blur",()=>end(true));
+  }
 });
 const norm=t=>String(t).trim().toLowerCase().replace(/\s+/g," ");
 const find=n=>items.find(i=>norm(i.name)===norm(n));
@@ -214,13 +252,26 @@ $("nCatDel").addEventListener("click",()=>{
   const v=$("nCat").value;customCats=customCats.filter(c=>c!==v);persistLocal();
   $("nCat").value=FIXED[0];fillCat();$("addMsg").textContent=`Categoría «${v}» quitada.`;
 });
+function createLoc(){
+  const n=mkLoc($("nLocNew").value);
+  if(!n){$("addMsg").textContent="Escribí el nombre del nuevo lugar.";return}
+  $("nLocNew").value="";render();$("nLoc").value=n;locUI();$("addMsg").textContent=`Ubicación «${n}» creada.`;
+}
+$("nLoc").addEventListener("change",()=>{locUI();if($("nLoc").value==="__new")$("nLocNew").focus()});
+$("nLocMk").addEventListener("click",createLoc);
+$("nLocNew").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();createLoc()}});
+$("nLocDel").addEventListener("click",()=>{
+  const v=$("nLoc").value;customLocs=customLocs.filter(l=>l!==v);persistLocal();
+  $("nLoc").value="";render();$("addMsg").textContent=`Ubicación «${v}» quitada.`;
+});
 $("nName").addEventListener("input",info);$("uName").addEventListener("input",info);
 $("addForm").addEventListener("submit",e=>{
   e.preventDefault();
   const name=$("nName").value.trim().replace(/\s+/g," ");let cat=$("nCat").value;
-  const location=$("nLocation").value.trim();
+  let location=$("nLoc").value;
   const qty=Math.max(0,parseInt($("nQty").value)||0),minV=$("nMin").value.trim()===""?null:Math.max(0,parseInt($("nMin").value)||0);
   if(cat==="__new"){cat=mkCat();if(!cat){$("addMsg").textContent="Escribí el nombre de la nueva categoría.";return}}
+  if(location==="__new"){location=mkLoc($("nLocNew").value);if(!location){$("addMsg").textContent="Escribí el nombre del nuevo lugar.";return}}
   const it=find(name);
   if(it){
     save({...it,qty:it.qty+qty,cat,location:location||it.location||"",min:minV===null?it.min:minV});
@@ -230,7 +281,7 @@ $("addForm").addEventListener("submit",e=>{
     $("addMsg").textContent=`«${name}» cargado con ${qty} unidades.`;
   }
   if($("nCat").value==="__new")$("nCat").value=cat;
-  $("nCatNew").value="";catUI();$("nName").value="";$("nLocation").value="";$("nQty").value=1;$("nMin").value="";$("nName").focus();
+  $("nCatNew").value="";catUI();$("nName").value="";$("nLocNew").value="";$("nLoc").value="";locUI();$("nQty").value=1;$("nMin").value="";$("nName").focus();
 });
 $("useForm").addEventListener("submit",e=>{
   e.preventDefault();
@@ -248,10 +299,10 @@ $("btnSeed").addEventListener("click",()=>{
 });
 function dl(name,type,text){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 $("btnCsv").addEventListener("click",()=>{
-  const csv="\ufeffComponente,Categoría,Stock,Mínimo\n"+items.map(i=>[i.name,i.cat,i.qty,i.min].map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(",")).join("\n");
+  const csv="\ufeffComponente,Categoría,Ubicación,Stock,Mínimo\n"+items.map(i=>[i.name,i.cat,i.location,i.qty,i.min].map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(",")).join("\n");
   dl("inventario.csv","text/csv;charset=utf-8",csv);
 });
-$("btnJson").addEventListener("click",()=>dl("inventario-respaldo.json","application/json",JSON.stringify({version:2,items,categorias:customCats},null,2)));
+$("btnJson").addEventListener("click",()=>dl("inventario-respaldo.json","application/json",JSON.stringify({version:2,items,categorias:customCats,ubicaciones:customLocs},null,2)));
 $("btnImp").addEventListener("click",()=>$("fileImp").click());
 $("fileImp").addEventListener("change",async e=>{
   const f=e.target.files[0];if(!f)return;
@@ -259,6 +310,7 @@ $("fileImp").addEventListener("change",async e=>{
     const raw=JSON.parse(await f.text()),arr=Array.isArray(raw)?raw:raw.items;
     if(!Array.isArray(arr))throw 0;
     if(Array.isArray(raw.categorias))customCats=raw.categorias.filter(c=>typeof c==="string");
+    customLocs=Array.isArray(raw.ubicaciones)?raw.ubicaciones.filter(l=>typeof l==="string"):[];
     items=arr.filter(x=>x&&typeof x.name==="string").map(x=>({id:String(x.id||uid()),name:x.name,cat:String(x.cat||""),location:String(x.location||""),qty:Math.max(0,parseInt(x.qty)||0),min:Math.max(0,parseInt(x.min)||0)}));
     persistLocal();render();$("note").textContent=`Importados ${items.length} ítems.`;
   }catch(err){$("note").textContent="El archivo no es un respaldo válido."}
