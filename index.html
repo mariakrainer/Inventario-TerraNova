@@ -146,7 +146,15 @@ const LS="inv-componentes-v1",LSL="inv-ubicaciones-v1";
 
 // Sincronización con Google Apps Script. Se conserva una copia local como respaldo.
 const API_URL="https://script.google.com/macros/s/AKfycbz81iH3dCMFU4dup5um9fX7gHpkhFvtYWk06wY-BmjTWOf0rsxRgPwvvHjGxERV-Sk/exec";
-let remoteReady=false,remoteBusy=false,savePending=false,saveTimer=null,lastRemoteLoad=0;
+const LSD="inv-pendiente-v1";
+let remoteReady=false,remoteBusy=false,saveTimer=null,lastRemoteLoad=0,localGen=0;
+// dirty = hay cambios locales (p. ej. un JSON importado) que Google Sheets todavía no confirmó.
+let dirty=false;try{dirty=localStorage.getItem(LSD)==="1"}catch(e){}
+function setDirty(v){dirty=v;try{v?localStorage.setItem(LSD,"1"):localStorage.removeItem(LSD)}catch(e){}}
+function kick(delay){
+  if(!dirty||!remoteReady||remoteBusy)return;
+  clearTimeout(saveTimer);saveTimer=setTimeout(pushRemote,delay??300);
+}
 let remoteMessage="Conectando con el inventario compartido…";
 function setStatus(message,kind=""){
   const el=$("status"); if(!el)return;
@@ -182,8 +190,15 @@ async function loadRemote(showStatus=true){
     if(raw && raw.success===false)throw new Error(raw.error||"El servidor rechazó la consulta");
     const payload=validRemotePayload(raw);
     if(!payload)throw new Error("La respuesta no contiene una lista de componentes válida");
+    remoteReady=true;lastRemoteLoad=Date.now();
+    // Si hay cambios locales sin confirmar (por ejemplo, un JSON recién importado),
+    // NO se pisan con lo que hay en el servidor: se envían primero.
+    if(dirty){
+      setStatus("Hay cambios pendientes: se están enviando a Google Sheets…");
+      return true;
+    }
     items=payload.items;customCats=payload.categorias;customLocs=payload.ubicaciones;
-    persistLocal(false);remoteReady=true;lastRemoteLoad=Date.now();render();
+    persistLocal(false);render();
     setStatus("Inventario compartido conectado · actualización automática cada 20 s","ok");
     return true;
   }catch(err){
@@ -191,15 +206,17 @@ async function loadRemote(showStatus=true){
     setStatus("No se pudo conectar al inventario compartido. Se conservan los datos de este navegador. Verificá el código de Apps Script.","error");
     console.warn("Error al cargar inventario remoto:",err);
     throw err;
-  }finally{remoteBusy=false;}
+  }finally{remoteBusy=false;kick();}
 }
 async function pushRemote(){
-  if(!remoteReady||remoteBusy){savePending=true;return;}
-  remoteBusy=true;savePending=false;
+  if(!dirty||!remoteReady||remoteBusy)return;
+  remoteBusy=true;
+  const gen=localGen;
+  let failed=false;
   try{
     // Contrato exacto de doPost(e) en el Apps Script del usuario.
-    const body={action:"saveAll",items,categorias:customCats};
-    const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(body),redirect:"follow"});
+    const body=JSON.stringify({action:"saveAll",items,categorias:customCats});
+    const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body,redirect:"follow"});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const text=await response.text();
     if(!text)throw new Error("El servidor devolvió una respuesta vacía.");
@@ -207,20 +224,22 @@ async function pushRemote(){
     try{result=JSON.parse(text);}catch(e){throw new Error("La respuesta de Google Sheets no es un JSON válido.");}
     if(result && result.success===false)throw new Error(result.error||"El servidor rechazó el guardado");
     if(!result || result.success!==true)throw new Error("Google Sheets no confirmó el guardado.");
-    setStatus("Cambios guardados en el inventario compartido · sincronización activa","ok");
+    // Solo se libera la actualización automática si no hubo cambios nuevos durante el envío.
+    if(gen===localGen){setDirty(false);setStatus("Cambios guardados en el inventario compartido · sincronización activa","ok");}
   }catch(err){
-    savePending=true;
+    failed=true;
     setStatus("No se pudo guardar en Google Sheets. Los cambios siguen guardados localmente y se reintentará.","error");
     console.warn("Error al guardar inventario remoto:",err);
   }finally{
     remoteBusy=false;
-    if(savePending&&remoteReady){clearTimeout(saveTimer);saveTimer=setTimeout(pushRemote,1500);}
+    kick(failed?5000:300);
   }
 }
 function scheduleRemoteSave(){
-  if(!remoteReady)return;
-  savePending=true;setStatus("Guardando cambios en el inventario compartido…");
-  clearTimeout(saveTimer);saveTimer=setTimeout(pushRemote,700);
+  localGen++;
+  setDirty(true);
+  setStatus("Guardando cambios en el inventario compartido…");
+  kick(700);
 }
 
 
@@ -421,7 +440,7 @@ $("fileImp").addEventListener("change",async e=>{
     if(Array.isArray(raw.categorias))customCats=raw.categorias.filter(c=>typeof c==="string");
     customLocs=Array.isArray(raw.ubicaciones)?raw.ubicaciones.filter(l=>typeof l==="string"):[];
     items=arr.filter(x=>x&&typeof x.name==="string").map(x=>({id:String(x.id||uid()),name:x.name,cat:String(x.cat||""),location:String(x.location||""),qty:Math.max(0,parseInt(x.qty)||0),min:Math.max(0,parseInt(x.min)||0)}));
-    persistLocal();render();$("note").textContent=`Importados ${items.length} ítems.`;
+    persistLocal();render();$("note").textContent=`Importados ${items.length} ítems. Enviando a Google Sheets…`;
   }catch(err){$("note").textContent="El archivo no es un respaldo válido."}
   e.target.value="";
 });
@@ -437,7 +456,11 @@ loadLocal();
 setStatus("Cargando copia local y conectando con Google Sheets…");
 render();
 loadRemote().catch(()=>{});
-setInterval(()=>{if(remoteReady&&!savePending&&!remoteBusy)loadRemote(false).catch(()=>{});},20000);
+setInterval(()=>{
+  if(remoteBusy)return;
+  if(dirty){ if(remoteReady)kick(0); else loadRemote(false).catch(()=>{}); return; }
+  loadRemote(false).catch(()=>{});
+},20000);
 </script>
 </body>
 </html>
