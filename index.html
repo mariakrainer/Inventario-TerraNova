@@ -127,6 +127,7 @@ td select,td .locNew{width:100%;min-width:150px;padding:6px}
 <button type="button" class="pri" data-go="load">Cargar producto</button>
 <button type="button" data-go="use">Consumir producto</button>
 <button type="button" data-go="low">Stock bajo (<span id="lowN">0</span>)</button>
+<button type="button" data-go="hist">Historial de consumo</button>
 </div>
 </section>
 
@@ -143,7 +144,7 @@ td select,td .locNew{width:100%;min-width:150px;padding:6px}
 <select id="nLoc" title="Ubicación" aria-label="Ubicación"></select>
 <input id="nLocNew" placeholder="Nuevo lugar (ej. Cajón 2)" hidden aria-label="Nueva ubicación">
 <button type="button" id="nLocMk" hidden>Crear</button>
-<button type="button" id="nLocDel" class="out" hidden title="Quitar ubicación sin ítems">Quitar</button>
+<button type="button" id="nLocDel" class="out" hidden title="Quitar esta ubicación">Quitar ubicación</button>
 <input id="nQty" type="number" min="0" value="1" title="Cantidad a cargar" aria-label="Cantidad a cargar">
 <input id="nMin" type="number" min="0" placeholder="Mín." title="Stock mínimo (opcional)" aria-label="Stock mínimo (opcional)">
 <button class="pri" type="submit">Cargar</button>
@@ -193,6 +194,17 @@ td select,td .locNew{width:100%;min-width:150px;padding:6px}
 </table></div>
 </section>
 
+<!-- Historial de consumo -->
+<section id="vHist" hidden>
+<div class="vtop"><button type="button" class="back" data-go="home">← <span class="invName">Taller</span></button><h2>Historial de consumo</h2></div>
+<div class="bar"><input class="grow" id="hq" placeholder="Buscar componente…" aria-label="Buscar en el historial"><button type="button" id="btnHistCsv">Exportar CSV</button></div>
+<div class="wrap"><table style="min-width:520px">
+<thead><tr><th>Fecha y hora</th><th>Componente</th><th>Consumido</th><th>Quedan</th></tr></thead>
+<tbody id="histRows"></tbody>
+</table></div>
+<p class="note" id="histNote"></p>
+</section>
+
 <datalist id="names"></datalist>
 </main>
 <footer class="foot"><p>Inventario de componentes · TerraNova, unidad de innovación del Hospital Italiano de Buenos Aires</p><p><a href="privacidad.html">Privacidad</a> · <a href="terminos.html">Términos y condiciones</a></p></footer>
@@ -223,6 +235,7 @@ function kick(delay){
   clearTimeout(saveTimer);saveTimer=setTimeout(pushRemote,delay??300);
 }
 function setStatus(message,kind=""){const el=$("status");if(!el)return;el.textContent=message;el.dataset.state=kind;}
+const normHist=x=>({id:String(x.id||""),fecha:String(x.fecha||""),inv:String(x.inv||"").toLowerCase().startsWith("dep")?"deposito":"taller",itemId:String(x.itemId||""),name:String(x.name),qty:Math.max(0,parseInt(x.qty)||0),quedan:Math.max(0,parseInt(x.quedan)||0)});
 const normItem=x=>({id:String(x.id||uid()),name:x.name,cat:String(x.cat||x.categoria||""),
   location:String(x.location||x.ubicacion||""),qty:Math.max(0,parseInt(x.qty??x.stock)||0),
   min:Math.max(0,parseInt(x.min??x.minimo)||0),inv:invOf(x)});
@@ -234,7 +247,9 @@ function validRemotePayload(raw){
   return {
     items:arr.filter(x=>x&&typeof x.name==="string").map(normItem),
     categorias:Array.isArray(data.categorias)?data.categorias.filter(x=>typeof x==="string"):[],
-    ubicaciones:[...new Set(arr.map(x=>String(x?.location||x?.ubicacion||"").trim()).filter(Boolean))]
+    ubicaciones:[...new Set(arr.map(x=>String(x?.location||x?.ubicacion||"").trim()).filter(Boolean))],
+    // null = el Apps Script todavía no tiene la pestaña Historial
+    historial:Array.isArray(data.historial)?data.historial.filter(x=>x&&x.name).map(normHist):null
   };
 }
 async function loadRemote(showStatus=true){
@@ -252,6 +267,8 @@ async function loadRemote(showStatus=true){
     remoteReady=true;lastRemoteLoad=Date.now();
     if(dirty){setStatus("Hay cambios pendientes: se están enviando a Google Sheets…");return true;}
     // No se redibuja mientras escribís en un campo, para no perder lo que estás tipeando.
+    histSupported=payload.historial!==null;
+    if(histSupported){hist=payload.historial;const have=new Set(hist.map(h=>h.id));histQueue=histQueue.filter(h=>!have.has(h.id));saveHistQueue();setTimeout(flushHist,0)}
     items=payload.items;customCats=payload.categorias;customLocs=payload.ubicaciones;
     persistLocal(false);if(!typing())render();
     setStatus("Inventario compartido conectado · actualización automática cada 20 s","ok");
@@ -286,6 +303,36 @@ async function pushRemote(){
     console.warn("Error al guardar inventario remoto:",err);
   }finally{remoteBusy=false;kick(failed?5000:300);}
 }
+// ---- Historial de consumo ----
+// Cada consumo se anota en una cola local y se envía al Apps Script (acción "logConsumo"),
+// que lo agrega como fila en la pestaña "Historial". Solo se envía si el Apps Script
+// ya devuelve "historial" (versión nueva), así nunca se manda algo que no entienda.
+const LSHQ="inv-historial-pendiente-v1";
+let hist=[],histQueue=[],histSupported=false,histBusy=false;
+try{histQueue=JSON.parse(localStorage.getItem(LSHQ)||"[]").map(normHist)}catch(e){histQueue=[]}
+function saveHistQueue(){try{localStorage.setItem(LSHQ,JSON.stringify(histQueue))}catch(e){}}
+function logConsumo(it,n){
+  const e={id:"h"+Date.now().toString(36)+Math.random().toString(36).slice(2,6),fecha:new Date().toISOString(),inv:it.inv,itemId:it.id,name:it.name,qty:n,quedan:it.qty-n};
+  histQueue.push(e);saveHistQueue();flushHist();
+}
+async function flushHist(){
+  if(!histSupported||histBusy||!histQueue.length)return;
+  histBusy=true;const e=histQueue[0];let ok=false;
+  try{
+    const r=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"logConsumo",entry:e}),redirect:"follow"});
+    const res=JSON.parse(await r.text()||"{}");ok=res&&res.success===true;
+  }catch(err){console.warn("Error al guardar historial:",err)}
+  histBusy=false;
+  if(ok){histQueue=histQueue.filter(h=>h.id!==e.id);if(!hist.some(h=>h.id===e.id))hist.push(e);saveHistQueue();if(VIEW==="hist")render();flushHist()}
+  else setTimeout(flushHist,5000);
+}
+function histList(){
+  const seen=new Set(),out=[];
+  [...histQueue,...hist].forEach(h=>{if(h.inv===INV&&!seen.has(h.id)){seen.add(h.id);out.push(h)}});
+  return out.sort((a,b)=>b.fecha.localeCompare(a.fecha));
+}
+const fmtF=s=>{const d=new Date(s);return isNaN(d)?s:d.toLocaleString("es-AR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"})};
+
 function scheduleRemoteSave(){localGen++;setDirty(true);setStatus("Guardando cambios en el inventario compartido…");kick(700);}
 
 const uid=()=>(INV==="deposito"?"dep-":"i")+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -333,7 +380,8 @@ function locOptions(cur){
 function locUI(){
   const v=$("nLoc").value,isNew=v==="__new";
   $("nLocNew").hidden=!isNew;$("nLocMk").hidden=!isNew;
-  $("nLocDel").hidden=!(!isNew&&customLocs.includes(v)&&!items.some(i=>i.location===v));
+  $("nLocDel").hidden=!(v&&!isNew);
+  if(v!==locDelPending){locDelPending=null;$("nLocDel").textContent="Quitar ubicación"}
 }
 function fillLoc(){
   const sel=$("nLoc"),cur=sel.value;
@@ -376,12 +424,15 @@ function render(){
   const q=$("q").value.trim().toLowerCase(),fc=$("fCat").value,fl=$("fLow").checked;
   const flt=sorted.filter(i=>(!q||(i.name+" "+i.cat+" "+(i.location||"")).toLowerCase().includes(q))&&(!fc||i.cat===fc)&&(!fl||i.qty<=i.min));
   $("rowsLoad").innerHTML=flt.length?flt.map(rowHtml).join(""):`<tr><td colspan="6" class="empty">${list0.length?"Sin resultados.":emptyMsg}</td></tr>`;
+  const hq=$("hq").value.trim().toLowerCase(),hl=histList().filter(h=>!hq||h.name.toLowerCase().includes(hq));
+  $("histRows").innerHTML=hl.length?hl.map(h=>`<tr><td>${esc(fmtF(h.fecha))}</td><td>${esc(h.name)}</td><td class="q">${h.qty.toLocaleString("es-AR")}</td><td>${h.quedan.toLocaleString("es-AR")}</td></tr>`).join(""):`<tr><td colspan="4" class="empty">${hq?"Sin resultados.":"Todavía no hay consumos registrados en este inventario."}</td></tr>`;
+  $("histNote").textContent=histSupported?(histQueue.some(h=>h.inv===INV)?"Hay consumos guardándose en Google Sheets…":""):"El historial todavía no se guarda en Google Sheets (falta actualizar el Apps Script). Por ahora solo se ve en este navegador.";
   $("rowsUse").innerHTML=sorted.length?sorted.map(rowHtml).join(""):`<tr><td colspan="6" class="empty">${emptyMsg}</td></tr>`;
 }
 
 // Navegación: inventario + vista, guardados en la dirección (#taller/cargar) para que sobrevivan a una recarga.
-const VMAP={landing:"vLanding",home:"vHome",load:"vLoad",use:"vUse",low:"vLow"};
-const SLUG={home:"",load:"cargar",use:"consumir",low:"stock-bajo"};
+const VMAP={landing:"vLanding",home:"vHome",load:"vLoad",use:"vUse",low:"vLow",hist:"vHist"};
+const SLUG={home:"",load:"cargar",use:"consumir",low:"stock-bajo",hist:"historial"};
 function show(inv,view,push=true){
   INV=inv||null;VIEW=INV?(view||"home"):"landing";
   Object.entries(VMAP).forEach(([k,id])=>$(id).hidden=k!==VIEW);
@@ -460,9 +511,22 @@ function createLoc(){
 $("nLoc").addEventListener("change",()=>{locUI();if($("nLoc").value==="__new")$("nLocNew").focus()});
 $("nLocMk").addEventListener("click",createLoc);
 $("nLocNew").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();createLoc()}});
+// Quitar ubicación: si hay componentes de este inventario en ese lugar, pide confirmación
+// y los deja «Sin ubicación». El otro inventario no se toca.
+let locDelPending=null;
 $("nLocDel").addEventListener("click",()=>{
-  const v=$("nLoc").value;customLocs=customLocs.filter(l=>l!==v);persistLocal();
-  $("nLoc").value="";render();$("addMsg").textContent=`Ubicación «${v}» quitada.`;
+  const v=$("nLoc").value;if(!v||v==="__new")return;
+  const k=v.toLowerCase(),usados=mine().filter(i=>(i.location||"").toLowerCase()===k);
+  if(usados.length&&locDelPending!==v){
+    locDelPending=v;$("nLocDel").textContent="¿Seguro?";
+    $("addMsg").textContent=`«${v}» tiene ${usados.length} componente${usados.length>1?"s":""}. Si la quitás, ${usados.length>1?"quedan":"queda"} «Sin ubicación». Tocá «¿Seguro?» para confirmar.`;
+    return;
+  }
+  locDelPending=null;
+  usados.forEach(i=>{i.location=""});
+  customLocs=customLocs.filter(l=>l.toLowerCase()!==k);persistLocal();
+  $("nLoc").value="";render();$("nLocDel").textContent="Quitar ubicación";
+  $("addMsg").textContent=`Ubicación «${v}» quitada${usados.length?` · ${usados.length} componente${usados.length>1?"s":""} sin ubicación`:""}.`;
 });
 $("nName").addEventListener("input",info);$("uName").addEventListener("input",info);
 $("addForm").addEventListener("submit",e=>{
@@ -489,7 +553,7 @@ $("useForm").addEventListener("submit",e=>{
   const it=find($("uName").value),n=Math.max(1,parseInt($("uQty").value)||1);
   if(!it){$("useMsg").textContent="Ese componente no está en este inventario.";return}
   if(n>it.qty){$("useMsg").textContent=`No alcanza: «${it.name}» tiene ${it.qty} y querés consumir ${n}.`;return}
-  save({...it,qty:it.qty-n});
+  save({...it,qty:it.qty-n});logConsumo(it,n);
   $("useMsg").textContent=`Consumidos ${n} de «${it.name}». Quedan ${it.qty-n}.`;
   $("uName").value="";$("uQty").value=1;$("uName").focus();
 });
@@ -511,6 +575,11 @@ $("fileImp").addEventListener("change",async e=>{
     persistLocal();render();$("noteLoad").textContent=`Importados ${items.length} ítems. Enviando a Google Sheets…`;
   }catch(err){$("noteLoad").textContent="El archivo no es un respaldo válido."}
   e.target.value="";
+});
+$("hq").addEventListener("input",render);
+$("btnHistCsv").addEventListener("click",()=>{
+  const csv="\ufeffFecha,Componente,Consumido,Quedan\n"+histList().map(h=>[fmtF(h.fecha),h.name,h.qty,h.quedan].map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(",")).join("\n");
+  dl(`historial-consumo-${INV}.csv`,"text/csv;charset=utf-8",csv);
 });
 ["q","fCat","fLow"].forEach(id=>$(id).addEventListener("input",render));
 
