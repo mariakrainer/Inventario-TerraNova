@@ -67,6 +67,7 @@ header h1{margin:0;font-size:22px;font-weight:700;cursor:pointer}
 /* Vistas: cargar, consumir, stock bajo */
 .vtop{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .back{border-radius:99px;padding:8px 16px;font-weight:600}
+.vtop .xl{margin-left:auto;border-radius:99px;padding:9px 18px}
 .vtop h2{margin:0;font-size:clamp(22px,3.4vw,28px);font-weight:800}
 .hero{border:2px solid var(--ac);border-radius:16px;padding:22px;margin-bottom:18px;box-shadow:0 10px 26px #e21e1c1f}
 .hero h3{margin:0 0 14px;font-size:20px;font-weight:700}
@@ -187,7 +188,7 @@ td select,td .locNew{width:100%;min-width:150px;padding:6px}
 
 <!-- Stock bajo -->
 <section id="vLow" hidden>
-<div class="vtop"><button type="button" class="back" data-go="home">← <span class="invName">Taller</span></button><h2>Stock bajo</h2></div>
+<div class="vtop"><button type="button" class="back" data-go="home">← <span class="invName">Taller</span></button><h2>Stock bajo</h2><button type="button" class="pri xl" id="btnLowXlsx">Exportar a Excel</button></div>
 <div class="wrap lowt"><table>
 <thead><tr><th>Componente</th><th>Ubicación</th><th>Stock</th><th>Mín.</th></tr></thead>
 <tbody id="lowRows"></tbody>
@@ -580,6 +581,45 @@ $("hq").addEventListener("input",render);
 $("btnHistCsv").addEventListener("click",()=>{
   const csv="\ufeffFecha,Componente,Consumido,Quedan\n"+histList().map(h=>[fmtF(h.fecha),h.name,h.qty,h.quedan].map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(",")).join("\n");
   dl(`historial-consumo-${INV}.csv`,"text/csv;charset=utf-8",csv);
+});
+// ---- Exportar a Excel (.xlsx real, generado en el navegador, sin librerías externas) ----
+const CRC=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=b=>{let c=0xFFFFFFFF;for(let i=0;i<b.length;i++)c=CRC[(c^b[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0};
+function zip(files){ // files: [[nombre, texto]] · ZIP sin compresión
+  const enc=new TextEncoder(),parts=[],cen=[];let off=0;
+  const u16=v=>[v&255,(v>>>8)&255],u32=v=>[v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255];
+  for(const [name,text] of files){
+    const nb=enc.encode(name),db=enc.encode(text),c=crc32(db);
+    const h=[...u32(0x04034b50),...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(c),...u32(db.length),...u32(db.length),...u16(nb.length),...u16(0)];
+    parts.push(new Uint8Array(h),nb,db);
+    cen.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(c),...u32(db.length),...u32(db.length),...u16(nb.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off)]),nb);
+    off+=h.length+nb.length+db.length;
+  }
+  const cs=cen.reduce((a,b)=>a+b.length,0);
+  return new Blob([...parts,...cen,new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(files.length),...u16(files.length),...u32(cs),...u32(off),...u16(0)])],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+function xlsx(sheetName,header,rows,widths){
+  const x=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const col=i=>String.fromCharCode(65+i);
+  const last=col(header.length-1)+(rows.length+1);
+  const cell=(v,r,c,s)=>typeof v==="number"?`<c r="${col(c)}${r}" s="${s}"><v>${v}</v></c>`:`<c r="${col(c)}${r}" t="inlineStr" s="${s}"><is><t xml:space="preserve">${x(v)}</t></is></c>`;
+  const data=[header,...rows].map((row,ri)=>`<row r="${ri+1}">${row.map((v,ci)=>cell(v,ri+1,ci,ri?1:2)).join("")}</row>`).join("");
+  const X='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',NS="http://schemas.openxmlformats.org";
+  const sheet=`${X}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${data}</sheetData><autoFilter ref="A1:${last}"/></worksheet>`;
+  const styles=`${X}<styleSheet xmlns="${NS}/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF111111"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const absRef="'"+x(sheetName)+"'!$A$1:$"+col(header.length-1)+"$"+(rows.length+1);
+  return zip([
+    ["[Content_Types].xml",`${X}<Types xmlns="${NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+    ["_rels/.rels",`${X}<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${NS}/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml",`${X}<workbook xmlns="${NS}/spreadsheetml/2006/main" xmlns:r="${NS}/officeDocument/2006/relationships"><sheets><sheet name="${x(sheetName)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">${absRef}</definedName></definedNames></workbook>`],
+    ["xl/_rels/workbook.xml.rels",`${X}<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${NS}/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${NS}/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/worksheets/sheet1.xml",sheet],["xl/styles.xml",styles]]);
+}
+$("btnLowXlsx").addEventListener("click",()=>{
+  const low=mine().filter(i=>i.qty===0||i.qty<=i.min).sort((a,b)=>a.qty-b.qty||a.name.localeCompare(b.name));
+  const rows=low.map(i=>[i.name,i.qty===0?"Agotado":"Stock bajo",i.location||"Sin ubicación",i.qty,i.min]);
+  const blob=xlsx("Stock bajo "+INVS[INV],["Componente","Estado","Ubicación","Stock","Mínimo"],rows,[40,14,22,10,10]);
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`stock-bajo-${INV}-${new Date().toISOString().slice(0,10)}.xlsx`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 });
 ["q","fCat","fLow"].forEach(id=>$(id).addEventListener("input",render));
 
