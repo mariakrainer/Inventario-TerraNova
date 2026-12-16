@@ -248,23 +248,22 @@ td select,td .locNew{width:100%;min-width:150px;padding:6px}
 <div class="vtop"><button type="button" class="back" data-go="home">← <span class="invName">Taller</span></button><h2>Taller en 3D</h2></div>
 <div class="bar"><input class="grow" id="mapQ" placeholder="Buscar componente o herramienta y ver dónde está…" aria-label="Buscar en el taller"></div>
 <div class="mtabs" role="group" aria-label="Tipo de vista">
-<button type="button" data-mode="air" aria-pressed="true">Vista aérea 3D</button>
-<button type="button" data-mode="walk" aria-pressed="false">Recorrer en 3D</button>
+<button type="button" data-mode="air" aria-pressed="true">Vista 3D</button>
 <button type="button" id="mapNames" aria-pressed="true">Nombres</button>
-<select id="mapVP" aria-label="Ir a un punto de vista" hidden><option value="">Ir a…</option><option value="ent">Entrada (puerta)</option><option value="esc">Escritorios</option><option value="mes">Mesa de trabajo</option><option value="arm">Armario y estante</option><option value="car">Carro de paro y estante</option></select>
+
 </div>
 <div class="mapgrid" id="mapGrid">
 <div class="mapbox">
 <div id="map3d">
 <div class="m3hud" id="m3hud"></div>
-<div id="m3pad" hidden><button type="button" data-k="ArrowLeft" aria-label="Girar a la izquierda">⟲</button><button type="button" data-k="w" aria-label="Avanzar">▲</button><button type="button" data-k="ArrowRight" aria-label="Girar a la derecha">⟳</button><button type="button" data-k="a" aria-label="Moverse a la izquierda">◀</button><button type="button" data-k="s" aria-label="Retroceder">▼</button><button type="button" data-k="d" aria-label="Moverse a la derecha">▶</button></div>
+
 <div id="m3zoom"><button type="button" data-zm="-1" aria-label="Acercar">+</button><button type="button" data-zm="1" aria-label="Alejar">−</button></div>
 </div>
 </div>
 <aside class="mapside" id="mapSide" aria-live="polite"></aside>
 </div>
 <p class="note" id="m3msg"></p>
-<p class="note">Modelo armado a partir de tu croquis, tus medidas y el video del taller: es aproximado. Supuse un salón de 3,2 × 3,6 m con 2,6 m de alto. Tocá un mueble para ver qué guarda y elegí qué ubicaciones del inventario corresponden a cada uno. Esa asignación se guarda en este navegador.</p>
+<p class="note">Modelo armado a partir de tu croquis, tus medidas y el video del taller: es aproximado. Supuse un salón de 3,2 × 3,6 m con 2,6 m de alto. Tocá un mueble para ver la lista de todo lo que guarda. Cada ubicación del inventario se ubica sola en su mueble según su nombre (por ejemplo «Caja 1», «Armario», «Carro de paro» o «Estante»).</p>
 </section>
 
 <datalist id="names"></datalist>
@@ -548,9 +547,13 @@ function loadPlan(){
 function savePlan(){try{localStorage.setItem(LSP,JSON.stringify(plan))}catch(e){}}
 const nrm=t=>String(t||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g," ").trim();
 const sameLoc=(a,b)=>(a||"").toLowerCase()===(b||"").toLowerCase();
-const zl=z=>plan.locs[z.id]||[];
-const zoneOf=loc=>ZONES.find(z=>zl(z).some(l=>sameLoc(l,loc)));
-const zItems=z=>mine().filter(i=>i.location&&zl(z).some(l=>sameLoc(l,i.location)));
+// Cada ubicación del inventario va sola a su mueble según el nombre (no hay que asignar nada a mano)
+const ZRULES=[["c1",/\bcaj(a|on) ?1\b/],["c2",/\bcaj(a|on) ?2\b/],["c3",/\bcaj(a|on) ?3\b/],["c5",/\bcaj(a|on) ?5\b/],
+ ["es2",/estante.*(negr|frente|pc|escritorio|columna|corcho)|(negr|frente|pc|escritorio|columna|corcho).*estante/],["est",/estante|estanteria/],
+ ["arm",/armario/],["car",/carr(o|ito)/],["mes",/\bmesa\b/],["esc",/escritorio|\bpcs?\b|computadora/]];
+const zoneOf=loc=>{const n=nrm(loc);if(!n)return null;const r=ZRULES.find(([,re])=>re.test(n));return r?ZONES.find(z=>z.id===r[0]):null};
+const zl=z=>allLocs().filter(l=>zoneOf(l)===z);
+const zItems=z=>mine().filter(i=>i.location&&zoneOf(i.location)===z);
 const isLow=i=>i.qty===0||i.qty<=i.min;
 const hotIds=()=>{const q=nrm(mapQ);return q?new Set(mine().filter(i=>nrm(i.name).includes(q)).map(i=>(zoneOf(i.location)||{}).id).filter(Boolean)):null};
 function seedPlan(){
@@ -568,25 +571,21 @@ function renderSide(){
   if(q){
     const hits=mine().filter(i=>nrm(i.name).includes(q));
     h+=`<h3>Dónde está «${esc(mapQ.trim())}»</h3>`+(hits.length?"<ul>"+hits.map(i=>{const zz=zoneOf(i.location);
-      return `<li class="${zz?"go":""}" ${zz?`data-pick="${zz.id}"`:""}><b>${esc(i.name)}</b> <span class="mut">${i.location?esc(i.location):"Sin ubicación"} → ${zz?esc(zz.label):"sin mueble asignado"}</span> <span class="mut">${i.qty.toLocaleString("es-AR")} u.</span></li>`}).join("")+"</ul>":'<p class="mut">No encontré ese componente en este inventario.</p>');
+      return `<li class="${zz?"go":""}" ${zz?`data-pick="${zz.id}"`:""}><b>${esc(i.name)}</b> <span class="mut">${i.location?esc(i.location):"Sin ubicación"} → ${zz?esc(zz.label):"sin mueble en el 3D"}</span> <span class="mut">${i.qty.toLocaleString("es-AR")} u.</span></li>`}).join("")+"</ul>":'<p class="mut">No encontré ese componente en este inventario.</p>');
   }else if(z){
-    const its=zItems(z);
-    h+=`<h3>${esc(z.label)}</h3>`+(zl(z).length?`<p class="mut">Ubicaciones: ${zl(z).map(esc).join(", ")}</p>`:'<p class="mut">Todavía no tiene ubicaciones asignadas.</p>')
-      +(its.length?"<ul>"+its.sort((a,b)=>a.name.localeCompare(b.name,"es")).map(itemLi).join("")+"</ul>":(zl(z).length?'<p class="mut">No hay ítems guardados acá.</p>':""))
-      +`<details ${locOpen?"open":""} style="margin-top:10px"><summary>Elegir las ubicaciones de este mueble</summary><div class="chk">`
-      +(allLocs().map(l=>{const o=zoneOf(l);return `<label><input type="checkbox" data-loc="${esc(l)}" ${o&&o.id===z.id?"checked":""}> ${esc(l)}${o&&o.id!==z.id?` <span class="mut">(hoy en ${esc(o.label)})</span>`:""}</label>`}).join("")||'<p class="mut">Todavía no hay ubicaciones cargadas.</p>')
-      +"</div></details>";
+    const its=zItems(z).sort((a,b)=>a.name.localeCompare(b.name,"es"));
+    h+=`<h3>${esc(z.label)}</h3>`+(its.length?`<p class="mut">${its.length} ${its.length===1?"cosa guardada":"cosas guardadas"}</p><ul>`+its.map(itemLi).join("")+"</ul>":'<p class="mut">No hay nada cargado en este lugar.</p>');
   }else{
     const sin=allLocs().filter(l=>!zoneOf(l)),sinU=mine().filter(i=>!i.location).length;
     h+='<h3>Qué hay en cada lugar</h3><p class="mut">Tocá un mueble para ver su contenido, o buscá un componente para ver dónde está.</p>';
-    if(sin.length)h+=`<p><b>Ubicaciones sin mueble asignado:</b></p><ul>${sin.map(l=>`<li>${esc(l)} <span class="mut">${mine().filter(i=>sameLoc(i.location,l)).length} ítems</span></li>`).join("")}</ul><p class="mut">Tocá un mueble y elegí sus ubicaciones.</p>`;
+    if(sin.length)h+=`<p><b>Ubicaciones que no corresponden a ningún mueble:</b></p><ul>${sin.map(l=>`<li>${esc(l)} <span class="mut">${mine().filter(i=>sameLoc(i.location,l)).length} ítems</span></li>`).join("")}</ul><p class="mut">Para que aparezcan en el 3D, el nombre de la ubicación tiene que nombrar al mueble, por ejemplo «Caja 1», «Armario» o «Carro de paro».</p>`;
     if(sinU)h+=`<p class="mut">${sinU} ítems no tienen ubicación cargada.</p>`;
   }
   el.innerHTML=h;
 }
 function renderMap(){
   if(!plan)loadPlan();
-  seedPlan();renderSide();
+  renderSide();
   if(!T3)ensure3D();else sync3D();
 }
 {
@@ -811,7 +810,7 @@ function labMode(){const wk=mapMode==="walk";T3.lab.children.forEach(sp=>{const 
 function stop3D(){if(T3&&T3.raf){cancelAnimationFrame(T3.raf);T3.raf=0}}
 function setMode(m){
   mapMode=m;
-  $("mapVP").hidden=m!=="walk";$("m3pad").hidden=m!=="walk";$("m3zoom").hidden=m!=="air";
+  $("m3zoom").hidden=false;
   document.querySelectorAll("[data-mode]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===m));
   $("m3hud").textContent=m==="walk"?"Arrastrá para mirar · WASD o flechas para moverte · tocá un mueble para ver qué guarda":"Arrastrá para girar · rueda o +/− para acercar · tocá un mueble para ver qué guarda";
   if(T3&&VIEW==="map")sync3D();
@@ -823,13 +822,8 @@ function goVP(k){
 }
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.mode)));
 $("mapNames").addEventListener("click",e=>{showNames=!showNames;e.currentTarget.setAttribute("aria-pressed",showNames);if(T3&&T3.lab)T3.lab.visible=showNames});
-$("mapVP").addEventListener("change",e=>{goVP(e.target.value);e.target.value=""});
+
 $("m3zoom").addEventListener("click",e=>{const b=e.target.closest("[data-zm]");if(b&&T3)T3.dist=Math.max(2.5,Math.min(12,T3.dist*(1+.2*Number(b.dataset.zm))))});
-{
-  const pad=$("m3pad");
-  pad.addEventListener("pointerdown",e=>{const b=e.target.closest("[data-k]");if(b&&T3){T3.keys[b.dataset.k]=1;e.preventDefault()}});
-  ["pointerup","pointerleave","pointercancel"].forEach(ev=>pad.addEventListener(ev,()=>{if(T3)T3.keys={}}));
-}
 addEventListener("keydown",e=>{
   if(VIEW!=="map"||mapMode!=="walk"||!T3||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
   const k=e.key.length===1?e.key.toLowerCase():e.key;
