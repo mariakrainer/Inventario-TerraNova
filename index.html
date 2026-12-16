@@ -46,7 +46,7 @@ footer{text-align:center;font-size:13px;color:#5c5c5c;padding:16px}footer a{colo
 <script>
 (()=>{
 const IT=300000,$=id=>document.getElementById(id);
-let D=null;const DP=fetch('contenido.enc',{cache:'no-cache'}).then(r=>{if(!r.ok)throw Error('enc');return r.text()}).then(t=>D=t.trim()).catch(()=>null);
+let D=null;const DP=fetch('contenido.txt',{cache:'no-cache'}).then(r=>{if(!r.ok)throw Error('enc');return r.text()}).then(t=>D=t.trim()).catch(()=>null);
 try{$("n").value=localStorage.getItem("inv-persona")||""}catch(e){}
 ($("n").value?$("p"):$("n")).focus();
 let fails=0,waitUntil=0;
